@@ -1,7 +1,8 @@
 # Food Price Spike Early Warning — Design
 
 **Date:** 2026-09-29
-**Status:** Approved in conversation; awaiting written-spec review
+**Status:** Approved 2026-09-29; amended the same day (live training dashboard §7b,
+ALPS form §3, time indexing §4)
 **Purpose:** Portfolio piece. A public repo with an honest model-vs-baseline result,
 a writeup (a null result is acceptable), and a live page that scores its own
 predictions against what actually happened.
@@ -45,9 +46,13 @@ into a **new** abnormal spike within the next 3 months.
 
 - For month t, fit the seasonal-trend regression **only on the series' data up to
   and including t−1**, predict t, and standardize the residual by σ of the fit
-  residuals. The exact regression form (level vs log price, trend terms, month
-  dummies) follows the WFP technical note. Pinning it, with the citation, in the
-  module docstring is the first implementation task.
+  residuals.
+- **Regression form:** price level ~ intercept + linear month trend + 11
+  calendar-month dummies (OLS); σ = residual standard deviation with
+  ddof = number of parameters. This is the form described in secondary sources.
+  The WFP technical note itself (ReliefWeb, April 2014) blocked automated access on
+  2026-09-29, so this is **unconfirmed against the primary source**; the module
+  docstring says so. If the note is obtained later, reconcile and re-run.
 - ALPS at t is computed only if at least 30 of the prior 36 months are observed;
   otherwise it is missing.
 - **Hindsight invariance is a hard requirement:** appending future months to a
@@ -55,15 +60,19 @@ into a **new** abnormal spike within the next 3 months.
 
 ## 4. Features (`features.py`)
 
-All features for month t use only rows available by t minus the publication lag.
-The lag is measured at build time as how far HDX's latest month trails today,
-rounded up to whole months, and applied uniformly. Historical publication dates
-are not recoverable.
+**Time indexing:** t is the *data month*, the latest month of data the forecaster
+has. Eligibility (band at t), the label window (t+1…t+3) and own-series features
+all key on t. Countries' monthly data don't all land on HDX at the same moment, so
+**neighbour and country features use month t−1**. That way a live forecast never
+relies on another market's same-month row, which may not be published yet.
+Historical publication dates are not recoverable. The measured publication lag
+(how far HDX's latest month trails today, rounded up) is shown on the page and
+feeds the freshness guard; it does not shift the label window.
 
 | Group | Features |
 |---|---|
 | Own history | ALPS at t; ALPS change over 1, 2, 3 months; log price change over 1, 3, 6 months; months since last alert |
-| Neighbours | mean and max ALPS of the same commodity in other markets within 250 km (haversine on lat/lon); share of the country's series in stress-or-worse at t |
+| Neighbours (t−1) | mean and max ALPS of the same commodity and price type in other markets within 250 km (haversine on lat/lon); share of the country's series in stress-or-worse |
 | Currency | country-month median of `price / usdprice` → its 1- and 3-month log change |
 | Season | calendar month; commodity category |
 
@@ -101,6 +110,8 @@ src/spikewarn/
   labels.py    new-spike labels
   features.py  feature panel with publication lag
   model.py     train/evaluate vs baselines, write models/ + eval report
+  progress.py  run-state JSON + XGBoost live callback (dashboard backend)
+  dashboard/   live.html + serve.py (live training dashboard)
   score.py     score current series with the frozen model; resolve past outcomes
   site.py      build static page
 models/        committed model file + eval report (JSON + markdown)
@@ -136,6 +147,35 @@ training date + short commit SHA.
 market, commodity, current ALPS band, calibrated risk %); scorecard (live AP and
 top-5% precision next to test-set values, filling in as outcomes resolve);
 methods summary linking the README writeup; WFP/HDX attribution.
+
+## 7b. Live training dashboard
+
+Added 2026-09-29 at the user's request: an interactive page for watching metrics
+update in real time while the model trains.
+
+- **Mechanism:** this reuses the ShippingDataPipeline pattern (`src/ml/*/train.py`
+  + `live.html`). Training writes `runs/<run_id>/progress.json`, replaced atomically
+  and throttled to at most 2 writes/s. A static page polls it every second and
+  redraws Chart.js charts. `python -m spikewarn.model --live` also starts a
+  local `http.server` on port 8765 serving `runs/` and prints the URL. `runs/` is
+  gitignored.
+- **Panels:**
+  - status line (stage, elapsed time, log tail)
+  - data card (rows per split, base rate, new-spike counts, measured lag)
+  - live learning curves for the current trial (train and validation log-loss;
+    validation AP per boosting round, with horizontal reference lines for the rule
+    and logistic-regression validation AP, and a best-iteration marker)
+  - hyperparameter trials table (params, best round, validation AP, seconds;
+    best row highlighted)
+  - feature importance (gain) of the best trial so far
+  - validation calibration curve (after calibration)
+  - final test results with 95% CIs
+- **Test-set discipline:** while training, the dashboard shows **train and
+  validation metrics only**. Test metrics appear only once status is `done`, after
+  the single scoring pass, so watching the dashboard can never become repeated
+  peeking at the test set.
+- **Replay:** `train.yml` uploads `progress.json` as a workflow artifact. Dropping
+  it into `runs/<id>/` replays the finished run in the same page.
 
 ## 8. Testing
 
