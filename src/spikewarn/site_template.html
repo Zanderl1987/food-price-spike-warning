@@ -7,12 +7,14 @@
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
-:root { --bg:#fff; --fg:#1a1a1a; --muted:#666; --card:#f4f4f6; --line:#ddd; --low:#2563eb; --mid:#d97706; --high:#dc2626; }
+:root { --bg:#fff; --fg:#1a1a1a; --muted:#666; --card:#f4f4f6; --line:#ddd; --low:#2563eb; --mid:#d97706; --high:#dc2626; --none:#9ca3af; }
 @media (prefers-color-scheme: dark) { :root { --bg:#111; --fg:#eee; --muted:#9a9a9a; --card:#1c1c1f; --line:#333; } }
 body { margin:0 auto; padding:16px; max-width:1100px; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
 h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:16px; margin:24px 0 8px; }
 .muted { color:var(--muted); } .card { background:var(--card); border-radius:8px; padding:12px; }
-#map { height:420px; border-radius:8px; }
+#map { height:420px; border-radius:8px; margin-bottom:12px; }
+.legend { font-size:13px; line-height:1.6; }
+.legend span { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:6px; }
 .tablewrap { overflow-x:auto; }
 table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
 th, td { padding:5px 8px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
@@ -25,6 +27,7 @@ td.num { text-align:right; }
 <p class="muted" id="fresh"></p>
 <p>Each week this page estimates, for every WFP-monitored market and staple food currently <em>not</em> in a price spike, the chance that its price moves into WFP's <strong>alert or crisis</strong> band (ALPS ≥ 1) within the next three months.</p>
 <div id="map"></div>
+<div class="legend" id="legend"></div>
 <h2>Highest risk this month</h2>
 <div class="tablewrap"><table id="top"></table></div>
 <h2>How well is it doing?</h2>
@@ -33,7 +36,7 @@ td.num { text-align:right; }
   <div class="card"><strong>Live predictions graded so far</strong><div id="liveres"></div></div>
 </div>
 <h2>Method</h2>
-<p>ALPS (WFP's Alert for Price Spikes) compares each month's price with the price expected from its own seasonal pattern and trend, fit only on earlier months. The model is an XGBoost classifier using the market's recent ALPS path and price changes, nearby markets' ALPS (within 250 km, previous month), the national share of markets under stress, currency moves, and season. It is compared against a simple rule ("in stress and rising") and logistic regression. The full write-up and code are in the project repository.</p>
+<p>ALPS (WFP's Alert for Price Spikes) compares each month's price with the price expected from its own seasonal pattern and trend, fit only on earlier months. The model is an XGBoost classifier using the market's recent ALPS path and price changes, nearby markets' ALPS (within 250 km, previous month), the national share of markets under stress, currency moves, and season. It is compared against a simple rule ("in stress and rising") and logistic regression. The full <a href="https://github.com/Zanderl1987/food-price-spike-warning#readme">write-up and code</a> are in the project repository.</p>
 <p class="muted">Data: World Food Programme, via the Humanitarian Data Exchange (CC BY-IGO). This is an independent project, not a WFP product.</p>
 <script>
 const DATA = /*DATA*/null;
@@ -41,7 +44,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",
 const pct = (x) => x == null ? "–" : `${(100 * x).toFixed(1)}%`;
 const f3 = (x) => x == null ? "–" : Number(x).toFixed(3);
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-const colour = (r) => r >= 0.3 ? css("--high") : r >= 0.1 ? css("--mid") : css("--low");
+const colour = (r) => r == null ? css("--none") : r >= 0.3 ? css("--high") : r >= 0.1 ? css("--mid") : css("--low");
 document.getElementById("fresh").textContent =
   `Data through ${DATA.data_through} · last run ${DATA.last_run} · model ${DATA.model_version} · HDX publishes about ${DATA.lag_months} month(s) behind`;
 const map = L.map("map").setView([10, 20], 3);
@@ -52,15 +55,20 @@ for (const r of [...DATA.scores].reverse()) {
     .bindPopup(`<strong>${esc(r.market)}</strong> (${esc(r.countryiso3)})<br>${esc(r.commodity)}, ${esc(r.pricetype)}<br>risk ${pct(r.risk)} · now ${esc(r.band)}`)
     .addTo(map);
 }
+document.getElementById("legend").innerHTML =
+  `<span style="background:${css('--low')}"></span>Under 10% ` +
+  `<span style="background:${css('--mid')}"></span>10–30% ` +
+  `<span style="background:${css('--high')}"></span>30% or more ` +
+  `<span style="background:${css('--none')}"></span>No data`;
 document.getElementById("top").innerHTML = "<tr><th>Market</th><th>Country</th><th>Food</th><th>Type</th><th>Now</th><th>Data month</th><th>Risk</th></tr>" +
   DATA.scores.slice(0, 50).map((r) => `<tr><td>${esc(r.market)}</td><td>${esc(r.countryiso3)}</td><td>${esc(r.commodity)}</td><td>${esc(r.pricetype)}</td><td>${esc(r.band)}</td><td>${esc(r.month)}</td><td class="num">${pct(r.risk)}</td></tr>`).join("");
 const t = DATA.test, tr = DATA.test_rule;
 document.getElementById("testres").innerHTML = t ?
-  `<p>Average precision ${f3(t.ap.value)} [${f3(t.ap.lo)}, ${f3(t.ap.hi)}]${tr ? ` vs rule ${f3(tr.ap.value)}` : ""}<br>Top-5% precision ${pct(t.top5.value)}</p>` : "<p>–</p>";
+  `<p>Average precision ${f3(t?.ap?.value)} [${f3(t?.ap?.lo)}, ${f3(t?.ap?.hi)}]${tr ? ` vs rule ${f3(tr?.ap?.value)}` : ""}<br>Top-5% precision ${pct(t?.top5?.value)}</p>` : "<p>–</p>";
 const s = DATA.scorecard;
 document.getElementById("liveres").innerHTML = s.spikes ?
-  `<p>${s.resolved.toLocaleString()} predictions resolved, ${s.spikes} new spikes<br>Average precision ${f3(s.ap)} · top-5% precision ${pct(s.top5)}</p>` :
-  `<p>${s.resolved.toLocaleString()} predictions resolved so far. Outcomes arrive three months after each prediction.</p>`;
+  `<p>${(s.resolved ?? 0).toLocaleString()} predictions resolved, ${s.spikes} new spikes<br>Average precision ${f3(s.ap)} · top-5% precision ${pct(s.top5)}</p>` :
+  `<p>${(s.resolved ?? 0).toLocaleString()} predictions resolved so far. Outcomes arrive three months after each prediction.</p>`;
 </script>
 </body>
 </html>

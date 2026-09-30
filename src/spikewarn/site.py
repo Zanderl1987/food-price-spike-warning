@@ -6,12 +6,14 @@ from pathlib import Path
 
 import pandas as pd
 
+from spikewarn.progress import _clean
+
 TEMPLATE = Path(__file__).with_name("site_template.html")
 
 
 def build_site(out_dir: Path, scores: pd.DataFrame, scorecard: dict, eval_report: dict,
                data_through: pd.Timestamp, last_run: str, lag_months: int) -> Path:
-    rows = scores.sort_values("risk", ascending=False).assign(month=lambda d: d["month"].dt.strftime("%Y-%m"))
+    rows = scores.sort_values("risk", ascending=False).assign(month=lambda d: pd.to_datetime(d["month"]).dt.strftime("%Y-%m"))
     cols = ["market", "countryiso3", "commodity", "pricetype", "band", "alps_0", "risk", "latitude", "longitude", "month"]
     payload = {
         "scores": json.loads(rows[cols].to_json(orient="records")),
@@ -23,8 +25,11 @@ def build_site(out_dir: Path, scores: pd.DataFrame, scorecard: dict, eval_report
         "last_run": last_run,
         "lag_months": lag_months,
     }
-    data = json.dumps(payload).replace("</", "<\\/")
-    html = TEMPLATE.read_text(encoding="utf-8").replace("/*DATA*/null", data)
+    data = json.dumps(_clean(payload), allow_nan=False).replace("</", "<\\/")
+    template_text = TEMPLATE.read_text(encoding="utf-8")
+    if "/*DATA*/null" not in template_text:
+        raise ValueError("site template is missing the /*DATA*/null placeholder")
+    html = template_text.replace("/*DATA*/null", data)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "index.html"
