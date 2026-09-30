@@ -15,7 +15,8 @@
 body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
 h1 { font-size:18px; margin:0 0 4px; }
 h2 { font-size:13px; margin:0 0 8px; color:var(--muted); font-weight:600; }
-.grid { display:grid; gap:12px; margin-top:12px; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); }
+.grid { display:grid; gap:12px; margin-top:12px; grid-template-columns:repeat(auto-fit, minmax(min(340px, 100%), 1fr)); }
+.tablewrap { overflow-x:auto; }
 .card { background:var(--card); border-radius:8px; padding:12px; min-width:0; }
 .chart { position:relative; height:240px; }
 table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
@@ -31,13 +32,13 @@ tr.best td { color:var(--best); font-weight:600; }
 <h1>Training monitor <span id="run" class="muted"></span></h1>
 <div id="status" class="muted">Waiting for progress.json…</div>
 <div class="grid">
-  <div class="card"><h2>Data</h2><table id="data"></table></div>
+  <div class="card"><h2>Data</h2><div class="tablewrap"><table id="data"></table></div></div>
   <div class="card"><h2>Validation average precision per round (current trial)</h2><div class="chart"><canvas id="ap"></canvas></div></div>
   <div class="card"><h2>Log-loss per round (current trial)</h2><div class="chart"><canvas id="loss"></canvas></div></div>
-  <div class="card"><h2>Hyperparameter trials</h2><table id="trials"></table></div>
+  <div class="card"><h2>Hyperparameter trials</h2><div class="tablewrap"><table id="trials"></table></div></div>
   <div class="card"><h2>Feature importance, best trial (share of gain)</h2><div class="chart"><canvas id="imp"></canvas></div></div>
   <div class="card"><h2>Calibration on validation</h2><div class="chart"><canvas id="cal"></canvas></div></div>
-  <div class="card hidden" id="testcard"><h2>Test set: scored once, after training</h2><table id="test"></table></div>
+  <div class="card hidden" id="testcard"><h2>Test set: scored once, after training</h2><div class="tablewrap"><table id="test"></table></div></div>
   <div class="card"><h2>Log</h2><div id="log"></div></div>
 </div>
 <script>
@@ -80,10 +81,11 @@ function curves(s) {
 
 function render(s) {
   document.getElementById("run").textContent = runId;
-  const secs = Math.round((new Date(s.updated) - new Date(s.started)) / 1000);
+  const t1 = s.updated ? new Date(s.updated) : new Date(s.started);
+  const secs = Math.round((t1 - new Date(s.started)) / 1000);
   const cur = s.current;
   const live = cur && cur.best_ap != null ? ` · trial ${cur.trial + 1}: best validation AP ${fmt(cur.best_ap)} at round ${cur.best_round}` : "";
-  document.getElementById("status").textContent = `${s.status} · ${secs}s elapsed${live} · updated ${new Date(s.updated).toLocaleTimeString()}`;
+  document.getElementById("status").textContent = `${s.status} · ${secs}s elapsed${live} · updated ${t1.toLocaleTimeString()}`;
   document.getElementById("data").innerHTML = Object.entries(s.data)
     .map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(typeof v === "number" && !Number.isInteger(v) ? fmt(v, 4) : v)}</td></tr>`).join("");
   curves(s);

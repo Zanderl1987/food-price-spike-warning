@@ -38,3 +38,4 @@ if __name__ == "__main__":
         threading.Event().wait()
     except KeyboardInterrupt:
         server.shutdown()
+        server.server_close()
