@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from spikewarn import alps
 
@@ -61,3 +62,40 @@ def test_compute_alps_frame():
     assert list(out.columns) == ["series_id", "month", "alps", "band"]
     assert len(out) == 48
     assert out["band"].iloc[40] in alps.BANDS
+
+
+def test_unseen_calendar_month_is_nan():
+    """Rank-deficient design: if target month never appears in prior data, skip.
+
+    Use 66 months (2010-01 to 2015-06). Drop all Junes except index 65 (2015-06).
+    After dropping indices [5, 17, 29, 41, 53], we have 61 observations with June
+    appearing only at the end (new index 60). This passes the 30-of-36 rule (we have
+    61 months of prior data within 36 for the last observation), but June never
+    appears before it, so the seasonal dummy for June is rank-deficient and we skip.
+    """
+    m = months(66)
+    p = seasonal(66)
+    # Drop all Junes except the last one (index 65)
+    drop_indices = [i for i in range(66) if (i + 1) % 12 == 6 and i < 65]
+    m = m.drop(index=drop_indices).reset_index(drop=True)
+    p = p.drop(index=drop_indices).reset_index(drop=True)
+
+    a = alps.alps_for_series(m, p)
+    # The last observation is an unseen calendar month; should be NaN
+    assert np.isnan(a[-1])
+    # But earlier observations (after index 30) should still produce finite values
+    assert np.isfinite(a[30:]).any()
+
+
+def test_non_finite_price_raises():
+    """Non-finite prices must raise ValueError immediately."""
+    m = months(48)
+    p_nan = pd.Series(np.full(48, 50.0))
+    p_nan.iloc[10] = np.nan
+    with pytest.raises(ValueError, match="prices must be finite"):
+        alps.alps_for_series(m, p_nan)
+
+    p_inf = pd.Series(np.full(48, 50.0))
+    p_inf.iloc[20] = np.inf
+    with pytest.raises(ValueError, match="prices must be finite"):
+        alps.alps_for_series(m, p_inf)

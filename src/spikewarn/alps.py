@@ -36,10 +36,17 @@ def band(values: pd.Series) -> pd.Series:
 
 
 def alps_for_series(months: pd.Series, prices: pd.Series) -> np.ndarray:
-    """ALPS per observation of one series. ``months`` must be sorted, unique month starts."""
+    """ALPS per observation of one series. ``months`` must be sorted, unique month starts.
+
+    Requires that prices are finite and positive (fetch.parse_raw guarantees this).
+    """
     months = pd.Series(pd.to_datetime(months)).reset_index(drop=True)
     t = (months.dt.year * 12 + months.dt.month).to_numpy()
     p = np.asarray(prices, dtype=float)
+
+    if not np.all(np.isfinite(p)):
+        raise ValueError("prices must be finite")
+
     out = np.full(len(t), np.nan)
     if len(t) == 0:
         return out
@@ -49,11 +56,16 @@ def alps_for_series(months: pd.Series, prices: pd.Series) -> np.ndarray:
         in_window = (t >= t[i] - 36) & (t < t[i])
         if in_window.sum() < MIN_OBS_IN_36:
             continue
+
+        # Skip if target month never appears in prior observations (rank-deficient design)
+        if moy[i] not in moy[:i]:
+            continue
+
         Xh, ph = X[:i], p[:i]
-        dof = len(ph) - N_PARAMS
+        coef, _, rank, _ = np.linalg.lstsq(Xh, ph, rcond=None)
+        dof = len(ph) - rank
         if dof <= 0:
             continue
-        coef, *_ = np.linalg.lstsq(Xh, ph, rcond=None)
         resid = ph - Xh @ coef
         sigma = np.sqrt(resid @ resid / dof)
         if not np.isfinite(sigma) or sigma <= 1e-9 * max(1.0, np.abs(ph).mean()):
