@@ -73,7 +73,7 @@ feeds the freshness guard; it does not shift the label window.
 |---|---|
 | Own history | ALPS at t; ALPS change over 1, 2, 3 months; log price change over 1, 3, 6 months; months since last alert |
 | Neighbours (t−1) | mean and max ALPS of the same commodity and price type in other markets within 250 km (haversine on lat/lon); share of the country's series in stress-or-worse |
-| Currency | country-month median of `price / usdprice` → its 1- and 3-month log change |
+| Currency (t−1) | country-month median of log(price / usdprice) over non-USD series → its 1- and 3-month log change, as of t−1 |
 | Season | calendar month; commodity category |
 
 ## 5. Model and evaluation (`model.py`)

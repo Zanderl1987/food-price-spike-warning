@@ -1,6 +1,6 @@
 """Feature panel keyed on data month t (the latest month the forecaster has).
 
-Own-series features use months <= t. Neighbour and country features use month
+Own-series features use months <= t. Neighbour, country and FX features use month
 t-1, because other markets' month-t rows may not be on HDX yet when a live
 forecast is made. Missing months are never filled: a feature that needs a
 missing month is NaN (XGBoost handles NaN natively).
@@ -74,14 +74,19 @@ def _neighbours(al: pd.DataFrame, meta: pd.DataFrame) -> pd.DataFrame:
             "nbr_alps_max": mx.ravel(),
         }))
     if not out:
-        return pd.DataFrame(columns=["series_id", "month", "nbr_alps_mean", "nbr_alps_max"])
+        return pd.DataFrame({
+            "series_id": pd.Series(dtype=al["series_id"].dtype),
+            "month": pd.Series(dtype="datetime64[ns]"),
+            "nbr_alps_mean": pd.Series(dtype="float64"),
+            "nbr_alps_max": pd.Series(dtype="float64"),
+        })
     return pd.concat(out, ignore_index=True)       # each series is in exactly one group
 
 
 def build_features(panel: pd.DataFrame, alps_df: pd.DataFrame) -> pd.DataFrame:
     meta = panel.drop_duplicates("series_id")[
         ["series_id", "countryiso3", "market", "market_id", "commodity", "commodity_id",
-         "pricetype", "category", "latitude", "longitude"]]
+         "pricetype", "category", "currency", "latitude", "longitude"]]
     al = alps_df.merge(panel[["series_id", "month", "price", "usdprice"]], on=["series_id", "month"], how="left")
     al = al.merge(meta, on="series_id", how="left").sort_values(["series_id", "month"]).reset_index(drop=True)
     on = ["series_id"]
@@ -108,12 +113,12 @@ def build_features(panel: pd.DataFrame, alps_df: pd.DataFrame) -> pd.DataFrame:
              .rename(columns={"bad": "country_stress_share"}))
     f["country_stress_share"] = _at(f, share, ["countryiso3"], "country_stress_share", 1)
 
-    fx_rows = al[al["usdprice"] > 0]
+    fx_rows = al[(al["usdprice"] > 0) & (al["currency"] != "USD")]
     fx = (fx_rows.assign(fx=np.log(fx_rows["price"] / fx_rows["usdprice"]))
           .groupby(["countryiso3", "month"], as_index=False)["fx"].median())
-    fx_now = _at(f, fx, ["countryiso3"], "fx", 0)
+    fx_prev = _at(f, fx, ["countryiso3"], "fx", 1)          # as of t-1
     for k in (1, 3):
-        f[f"fx_chg_{k}"] = fx_now - _at(f, fx, ["countryiso3"], "fx", k)
+        f[f"fx_chg_{k}"] = fx_prev - _at(f, fx, ["countryiso3"], "fx", 1 + k)
 
     f["month_of_year"] = f["month"].dt.month
     f["category_code"] = al["category"].map(CATEGORY_CODES).fillna(-1).astype(int).to_numpy()

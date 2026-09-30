@@ -91,3 +91,29 @@ def test_only_eligible_rows_and_fixed_columns():
     f = features.build_features(panel, al)
     assert set(f["band"]) <= {"normal", "stress"}
     assert list(f.columns[-len(features.FEATURES):]) == features.FEATURES
+
+
+def test_other_markets_same_month_rows_do_not_change_features():
+    panel, al = make([(1, 10, 20, 51, [0.1, 0.2, 0.3, 0.1, 0.2, 0.1]),
+                      (2, 10, 20.5, 51, [0.0, 0.3, 0.2, 0.1, 0.0, 0.1]),
+                      (3, 10, 20.7, 51, [0.2, 0.1, 0.4, 0.3, 0.1, 0.0])])
+    base = features.build_features(panel, al)
+    focal = "1|51|Retail|KG|XOF"
+    other_p = (panel["series_id"] != focal) & (panel["month"] == M[3])
+    other_a = (al["series_id"] != focal) & (al["month"] == M[3])
+    panel2, al2 = panel.copy(), al.copy()
+    panel2.loc[other_p, ["price", "usdprice"]] = [9999.0, 0.001]
+    al2.loc[other_a, "alps"] = 1.7
+    from spikewarn.alps import band
+    al2["band"] = band(al2["alps"])
+    moved = features.build_features(panel2, al2)
+    a = row(base, 1, M[3])[features.FEATURES].to_numpy(dtype=float)
+    b = row(moved, 1, M[3])[features.FEATURES].to_numpy(dtype=float)
+    np.testing.assert_array_equal(a, b)
+
+
+def test_single_market_features_are_numeric():
+    panel, al = make([(1, 10, 20, 51, [0.1, 0.2, 0.3, 0.1, 0.2, 0.1])])
+    f = features.build_features(panel, al)
+    for c in features.FEATURES:
+        assert pd.api.types.is_numeric_dtype(f[c]), c
