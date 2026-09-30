@@ -41,11 +41,11 @@ def parse_raw(raw: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise SchemaError(f"HDX CSV is missing columns: {missing}")
     df = raw.loc[:, list(REQUIRED_COLUMNS)].copy()
-    df["date"] = pd.to_datetime(df["date"], errors="coerce")  # the HXL tag row becomes NaT
+    df["date"] = pd.to_datetime(df["date"], format="%Y-%m-%d", errors="coerce")  # the HXL tag row becomes NaT
     for col in ("latitude", "longitude", "price", "usdprice", "market_id", "commodity_id"):
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df = df.dropna(subset=["date", "price", "market_id", "commodity_id"])
-    df = df[(df["category"] != "non-food") & (df["price"] > 0)]
+    df = df[(df["category"] != "non-food") & (df["price"] > 0)].copy()
     flags = df["priceflag"].fillna("").astype(str).str.split(",")
     df = df[~flags.apply(lambda f: "forecast" in f)]
     df["is_actual"] = flags.loc[df.index].apply(lambda f: "actual" in f)
