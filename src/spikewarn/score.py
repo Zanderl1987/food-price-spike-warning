@@ -3,6 +3,10 @@
 The log's key is (month, series_id, model_version). Upserts keep the existing row,
 so re-runs and no-new-data weeks change nothing. Outcomes are filled in once each
 row's 3-month window has closed.
+
+Note: pull_log only returns an empty log if the file truly doesn't exist in the remote repo
+(RemoteEntryNotFoundError). Offline errors (LocalEntryNotFoundError) and auth failures
+(RepositoryNotFoundError) propagate to prevent silent data loss.
 """
 from __future__ import annotations
 
@@ -11,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from huggingface_hub import HfApi, hf_hub_download
-from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
+from huggingface_hub.errors import RemoteEntryNotFoundError
 
 from spikewarn.features import FEATURES
 from spikewarn.model import average_precision, load_model, precision_at_top
@@ -66,7 +70,7 @@ def live_scorecard(log: pd.DataFrame) -> dict:
 def pull_log(repo_id: str, token: str | None) -> pd.DataFrame:
     try:
         path = hf_hub_download(repo_id, LOG_FILE, repo_type="dataset", token=token)
-    except (EntryNotFoundError, RepositoryNotFoundError):
+    except RemoteEntryNotFoundError:
         return pd.DataFrame(columns=LOG_COLUMNS)
     return pd.read_parquet(path)
 

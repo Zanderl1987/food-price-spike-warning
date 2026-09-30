@@ -1,5 +1,7 @@
 import numpy as np
 import pandas as pd
+import pytest
+from unittest.mock import Mock
 from xgboost import XGBClassifier
 from sklearn.isotonic import IsotonicRegression
 
@@ -62,11 +64,37 @@ def test_live_scorecard_handles_no_resolved_rows():
 
 
 def test_pull_log_returns_empty_when_file_missing(monkeypatch):
-    from huggingface_hub.errors import EntryNotFoundError
+    from huggingface_hub.errors import RemoteEntryNotFoundError
 
     def missing(*a, **k):
-        raise EntryNotFoundError("no file")
+        response = Mock()
+        response.status_code = 404
+        raise RemoteEntryNotFoundError("no file", response=response)
 
     monkeypatch.setattr(score, "hf_hub_download", missing)
     log = score.pull_log("user/repo", None)
     assert log.empty and list(log.columns) == score.LOG_COLUMNS
+
+
+def test_pull_log_propagates_offline_error(monkeypatch):
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    def offline(*a, **k):
+        raise LocalEntryNotFoundError("offline or cache miss")
+
+    monkeypatch.setattr(score, "hf_hub_download", offline)
+    with pytest.raises(LocalEntryNotFoundError):
+        score.pull_log("user/repo", None)
+
+
+def test_pull_log_propagates_repo_not_found(monkeypatch):
+    from huggingface_hub.errors import RepositoryNotFoundError
+
+    def repo_not_found(*a, **k):
+        response = Mock()
+        response.status_code = 404
+        raise RepositoryNotFoundError("repo not found", response=response)
+
+    monkeypatch.setattr(score, "hf_hub_download", repo_not_found)
+    with pytest.raises(RepositoryNotFoundError):
+        score.pull_log("user/repo", None)
