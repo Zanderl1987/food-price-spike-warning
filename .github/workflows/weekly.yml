@@ -1,0 +1,39 @@
+name: weekly
+on:
+  schedule:
+    - cron: "0 6 * * 3"   # Wednesdays 06:00 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: weekly
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+      - uses: actions/cache@v4
+        with:
+          path: data/hdx
+          key: hdx-${{ github.run_id }}
+          restore-keys: hdx-
+      - run: python -u -m spikewarn weekly --cache data/hdx --models models --site _site --hf-repo "${{ vars.HF_DATASET_REPO }}"
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4
