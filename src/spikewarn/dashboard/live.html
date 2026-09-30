@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Training monitor</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<style>
+:root { --bg:#fff; --fg:#1a1a1a; --muted:#666; --card:#f4f4f6; --line:#ddd;
+        --train:#8a8a8a; --valid:#2563eb; --rule:#d97706; --logreg:#7c3aed; --best:#16a34a; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#111; --fg:#eee; --muted:#9a9a9a; --card:#1c1c1f; --line:#333;
+          --train:#9ca3af; --valid:#60a5fa; --rule:#fbbf24; --logreg:#a78bfa; --best:#4ade80; }
+}
+body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; }
+h1 { font-size:18px; margin:0 0 4px; }
+h2 { font-size:13px; margin:0 0 8px; color:var(--muted); font-weight:600; }
+.grid { display:grid; gap:12px; margin-top:12px; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); }
+.card { background:var(--card); border-radius:8px; padding:12px; min-width:0; }
+.chart { position:relative; height:240px; }
+table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+th, td { padding:4px 6px; border-bottom:1px solid var(--line); text-align:right; }
+th:first-child, td:first-child { text-align:left; }
+tr.best td { color:var(--best); font-weight:600; }
+#log { font:12px ui-monospace, monospace; white-space:pre-wrap; max-height:200px; overflow:auto; color:var(--muted); }
+.muted { color:var(--muted); }
+.hidden { display:none; }
+</style>
+</head>
+<body>
+<h1>Training monitor <span id="run" class="muted"></span></h1>
+<div id="status" class="muted">Waiting for progress.json…</div>
+<div class="grid">
+  <div class="card"><h2>Data</h2><table id="data"></table></div>
+  <div class="card"><h2>Validation average precision per round (current trial)</h2><div class="chart"><canvas id="ap"></canvas></div></div>
+  <div class="card"><h2>Log-loss per round (current trial)</h2><div class="chart"><canvas id="loss"></canvas></div></div>
+  <div class="card"><h2>Hyperparameter trials</h2><table id="trials"></table></div>
+  <div class="card"><h2>Feature importance, best trial (share of gain)</h2><div class="chart"><canvas id="imp"></canvas></div></div>
+  <div class="card"><h2>Calibration on validation</h2><div class="chart"><canvas id="cal"></canvas></div></div>
+  <div class="card hidden" id="testcard"><h2>Test set: scored once, after training</h2><table id="test"></table></div>
+  <div class="card"><h2>Log</h2><div id="log"></div></div>
+</div>
+<script>
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt = (x, d = 3) => (x == null || Number.isNaN(x)) ? "–" : Number(x).toFixed(d);
+const ci = (m) => `${fmt(m.value)} <span class="muted">[${fmt(m.lo)}, ${fmt(m.hi)}]</span>`;
+let runId = new URLSearchParams(location.search).get("run");
+
+const base = { animation:false, responsive:true, maintainAspectRatio:false };
+const lineChart = (id, y) => new Chart(document.getElementById(id), { type:"line", data:{ labels:[], datasets:[] },
+  options:{ ...base, interaction:{ mode:"index", intersect:false }, elements:{ point:{ radius:0 } },
+    scales:{ x:{ title:{ display:true, text:"boosting round" } }, y:{ title:{ display:true, text:y } } } } });
+const apChart = lineChart("ap", "average precision");
+const lossChart = lineChart("loss", "log-loss");
+const impChart = new Chart(document.getElementById("imp"), { type:"bar", data:{ labels:[], datasets:[] },
+  options:{ ...base, indexAxis:"y", plugins:{ legend:{ display:false } } } });
+const calChart = new Chart(document.getElementById("cal"), { type:"scatter", data:{ datasets:[] },
+  options:{ ...base, scales:{ x:{ min:0, max:1, title:{ display:true, text:"predicted risk" } },
+                              y:{ min:0, max:1, title:{ display:true, text:"observed rate" } } } } });
+
+function curves(s) {
+  const cur = s.current || s.trials[s.trials.length - 1];
+  if (!cur || !cur.curve || !cur.curve.length) return;
+  const c = cur.curve, n = c.length, labels = c.map((r) => r.round);
+  const flat = (v) => Array(n).fill(v);
+  const ds = [{ label:"validation AP", data:c.map((r) => r.valid_ap), borderColor:css("--valid") }];
+  ds.push({ label:`best round ${cur.best_round}`, data:c.map((r) => r.round === cur.best_round ? r.valid_ap : null),
+            borderColor:css("--best"), backgroundColor:css("--best"), pointRadius:5, showLine:false });
+  if (s.baselines.rule_valid_ap != null)
+    ds.push({ label:"rule (validation)", data:flat(s.baselines.rule_valid_ap), borderColor:css("--rule"), borderDash:[6, 4] });
+  if (s.baselines.logistic_valid_ap != null)
+    ds.push({ label:"logistic (validation)", data:flat(s.baselines.logistic_valid_ap), borderColor:css("--logreg"), borderDash:[2, 3] });
+  apChart.data = { labels, datasets:ds }; apChart.update();
+  lossChart.data = { labels, datasets:[
+    { label:"train", data:c.map((r) => r.train_logloss), borderColor:css("--train") },
+    { label:"validation", data:c.map((r) => r.valid_logloss), borderColor:css("--valid") } ] };
+  lossChart.update();
+}
+
+function render(s) {
+  document.getElementById("run").textContent = runId;
+  const secs = Math.round((new Date(s.updated) - new Date(s.started)) / 1000);
+  const cur = s.current;
+  const live = cur && cur.best_ap != null ? ` · trial ${cur.trial + 1}: best validation AP ${fmt(cur.best_ap)} at round ${cur.best_round}` : "";
+  document.getElementById("status").textContent = `${s.status} · ${secs}s elapsed${live} · updated ${new Date(s.updated).toLocaleTimeString()}`;
+  document.getElementById("data").innerHTML = Object.entries(s.data)
+    .map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(typeof v === "number" && !Number.isInteger(v) ? fmt(v, 4) : v)}</td></tr>`).join("");
+  curves(s);
+  const bestIdx = s.trials.length ? s.trials.reduce((b, t, i) => t.valid_ap > s.trials[b].valid_ap ? i : b, 0) : -1;
+  document.getElementById("trials").innerHTML = "<tr><th>#</th><th>max_depth</th><th>min_child_weight</th><th>best round</th><th>valid AP</th><th>seconds</th></tr>" +
+    s.trials.map((t, i) => `<tr class="${i === bestIdx ? "best" : ""}"><td>${i + 1}</td><td>${t.params.max_depth}</td><td>${t.params.min_child_weight}</td><td>${t.best_round}</td><td>${fmt(t.valid_ap)}</td><td>${Math.round(t.seconds)}</td></tr>`).join("");
+  impChart.data = { labels:s.importance.map((r) => r.feature),
+                    datasets:[{ data:s.importance.map((r) => r.share), backgroundColor:css("--valid") }] };
+  impChart.update();
+  if (s.calibration) {
+    calChart.data = { datasets:[
+      { label:"perfect", data:[{ x:0, y:0 }, { x:1, y:1 }], showLine:true, borderColor:css("--train"), borderDash:[4, 4], pointRadius:0 },
+      { label:"model", data:s.calibration.map((b) => ({ x:b.pred, y:b.obs })), showLine:true, borderColor:css("--valid"), backgroundColor:css("--valid") } ] };
+    calChart.update();
+  }
+  const card = document.getElementById("testcard");
+  if (s.status === "done" && s.test) {
+    card.classList.remove("hidden");
+    document.getElementById("test").innerHTML = "<tr><th>scorer</th><th>average precision [95% CI]</th><th>top-5% precision [95% CI]</th></tr>" +
+      Object.entries(s.test.overall).map(([name, m]) => `<tr><td>${esc(name)}</td><td>${ci(m.ap)}</td><td>${ci(m.top5)}</td></tr>`).join("");
+  } else {
+    card.classList.add("hidden");
+  }
+  const log = document.getElementById("log");
+  log.textContent = s.log.slice(-60).join("\n");
+  log.scrollTop = log.scrollHeight;
+  return s.status;
+}
+
+async function tick() {
+  let status = null;
+  try {
+    if (!runId) {
+      const r = await fetch("latest.txt", { cache:"no-store" });
+      if (r.ok) runId = (await r.text()).trim();
+    }
+    if (runId) {
+      const r = await fetch(`${runId}/progress.json`, { cache:"no-store" });
+      if (r.ok) status = render(await r.json());
+    }
+  } catch (e) {
+    document.getElementById("status").textContent = `Cannot reach the server: ${e}`;
+  }
+  setTimeout(tick, status === "done" ? 10000 : 1000);
+}
+tick();
+</script>
+</body>
+</html>
