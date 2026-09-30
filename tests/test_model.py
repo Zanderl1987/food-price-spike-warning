@@ -47,7 +47,7 @@ def test_train_and_evaluate_beats_base_rate_and_hides_test(rows, tmp_path, monke
     real_save = Progress.save
 
     def spy(self, throttle=False):
-        snapshots.append(copy.deepcopy({"status": self.state["status"], "test": self.state["test"]}))
+        snapshots.append(copy.deepcopy({"status": self.state["status"], "test": self.state["test"], "data": self.state["data"]}))
         return real_save(self, throttle)
 
     monkeypatch.setattr(Progress, "save", spy)
@@ -55,9 +55,11 @@ def test_train_and_evaluate_beats_base_rate_and_hides_test(rows, tmp_path, monke
     report = model.train_and_evaluate(rows, p, grid=TINY_GRID, n_boot=50, base_params=TINY_PARAMS)
     overall = report["test"]["overall"]
     assert overall["model"]["ap"]["value"] > 2 * overall["base rate"]["ap"]["value"]
-    assert set(overall) == {"model", "rule", "logistic", "base rate"}
+    assert set(overall) - {"model_minus_rule_ap"} == {"model", "rule", "logistic", "base rate"}
     assert all(s["test"] is None for s in snapshots if s["status"] != "done")
     assert snapshots[-1]["status"] == "done" and snapshots[-1]["test"] is not None
+    assert all("test" not in s["data"] for s in snapshots if s["status"] != "done")
+    assert "model_minus_rule_ap" in overall and report["test"]["brier"] >= 0 and report["test"]["calibration"]
     assert len(p.state["trials"]) == 1 and p.state["calibration"]
 
 
@@ -85,3 +87,39 @@ def test_calibration_bins_survive_few_unique_values():
         bins = model._calibration_bins(p, y)
         assert 1 <= len(bins) <= 2
         assert sum(b["n"] for b in bins) == 6
+
+
+def test_average_precision_matches_sklearn_with_ties():
+    rng = np.random.default_rng(2)
+    y = (rng.uniform(size=600) < 0.15).astype(int)
+    s = np.round(rng.normal(size=600) + y, 0)
+    assert len(np.unique(s)) < 12
+    assert np.isclose(model.average_precision(y, s), average_precision_score(y, s))
+
+
+def test_all_tied_scores_give_prevalence_regardless_of_order():
+    rng = np.random.default_rng(3)
+    y = (rng.uniform(size=400) < 0.1).astype(int)
+    zeros = np.zeros(400)
+    for yy in (y, np.sort(y)[::-1], np.sort(y), rng.permutation(y)):
+        assert np.isclose(model.average_precision(yy, zeros), yy.mean())
+        assert np.isclose(model.precision_at_top(yy, zeros), yy.mean())
+
+
+def test_bootstrap_all_zero_scorer_value_is_prevalence(rows):
+    y = rows["label"].to_numpy()
+    groups = rows["countryiso3"] + "|" + rows["month"].dt.year.astype(str)
+    out = model.bootstrap_ci(groups, y, np.zeros(len(y)), n=50)
+    assert np.isclose(out["ap"]["value"], y.mean())
+    assert np.isclose(out["top5"]["value"], y.mean())
+
+
+def test_paired_difference_ci(rows):
+    y = rows["label"].to_numpy()
+    groups = (rows["countryiso3"] + "|" + rows["month"].dt.year.astype(str)).to_numpy()
+    a, b = rows["alps_0"].to_numpy(), rows["nbr_alps_mean"].to_numpy()
+    out = model.bootstrap_paired(groups, y, {"model": a, "rule": b}, n=200)
+    d = out["model_minus_rule_ap"]
+    assert d["lo"] <= d["value"] <= d["hi"] and d["lo"] < d["hi"]
+    same = model.bootstrap_paired(groups, y, {"model": a, "rule": a}, n=50)["model_minus_rule_ap"]
+    assert same == {"value": 0.0, "lo": 0.0, "hi": 0.0}

@@ -18,7 +18,7 @@
 - ALPS at t is fit only on data before t; it needs ≥ 30 of the prior 36 months observed.
 - Neighbour and country features use month t−1; neighbour radius is 250 km, same commodity and price type.
 - Split by t: train ≤ 2019-12, validation 2020-01…2021-12, test ≥ 2022-01. The test set is scored once.
-- Bootstrap: 1,000 resamples over country-month blocks, 95% CI.
+- Bootstrap: 1,000 resamples over country × calendar-year blocks, paired across scorers, 95% CI.
 - Raw HDX data is never committed; `data/` and `runs/` are gitignored.
 - The live dashboard shows train/validation metrics only until status is `done`.
 - Always pass `encoding="utf-8"` to text writes (the Windows default is cp1252).

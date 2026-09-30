@@ -93,8 +93,7 @@ feeds the freshness guard; it does not shift the label window.
   logistic regression on the same features.
 - **Metrics:** average precision (headline); precision in the top 5% of scored
   series-months; both reported overall and per test year.
-- **Uncertainty:** block bootstrap over country-months (1,000 resamples) for 95% CIs,
-  because markets within a country spike together.
+- **Uncertainty:** block bootstrap over country × calendar-year blocks (1,000 resamples, paired across scorers) for 95% CIs, because labels share outcome months across consecutive t and markets within a country spike together; the report includes a paired CI for model AP minus rule AP.
 - **Goal:** set only after measuring the base rate of new spikes. Success = model
   AP beats the rule's AP with non-overlapping 95% CIs. Otherwise the result is
   written up and published as a null result.

@@ -52,53 +52,93 @@ def rule_score(df: pd.DataFrame) -> np.ndarray:
     return flag.to_numpy(float) * 10 + df["alps_0"].fillna(-10).to_numpy()
 
 
-def _sorted(y: np.ndarray, s: np.ndarray) -> np.ndarray:
-    return np.asarray(y, float)[np.argsort(-np.asarray(s, float), kind="stable")]
+def _rank(y, s) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Rows in descending score order: (order, sorted scores, sorted labels)."""
+    s = np.asarray(s, float)
+    order = np.argsort(-s, kind="stable")
+    return order, s[order], np.asarray(y, float)[order]
 
 
-def _ap_sorted(ys: np.ndarray, w: np.ndarray) -> float:
+def _run_ends(ss: np.ndarray) -> np.ndarray:
+    """Index of the last row of each run of equal scores."""
+    return np.flatnonzero(np.append(ss[1:] != ss[:-1], True))
+
+
+def _ap_sorted(ys: np.ndarray, ss: np.ndarray, w: np.ndarray) -> float:
+    """Average precision, evaluated once per distinct score (ties share one threshold)."""
     tp = np.cumsum(w * ys)
     total = tp[-1]
     if total <= 0:
         return float("nan")
     cw = np.cumsum(w)
-    precision = np.divide(tp, cw, out=np.zeros_like(tp), where=cw > 0)  # cw==0 only before any weight
-    return float(np.sum(precision * w * ys) / total)
+    e = _run_ends(ss)
+    tp_e, cw_e = tp[e], cw[e]
+    precision = np.divide(tp_e, cw_e, out=np.zeros_like(tp_e), where=cw_e > 0)
+    return float(np.sum(np.diff(tp_e, prepend=0.0) * precision) / total)
 
 
-def _top_sorted(ys: np.ndarray, w: np.ndarray, frac: float) -> float:
-    cw = np.cumsum(w)
-    k = max(1, int(np.searchsorted(cw, frac * cw[-1], side="right")))
-    return float(np.sum((w * ys)[:k]) / cw[k - 1])
+def _top_sorted(ys: np.ndarray, ss: np.ndarray, w: np.ndarray, frac: float) -> float:
+    """Precision in the top `frac` by weight. A run of tied scores straddling the cut counts at
+    its own positive rate (the expected value under random tie-breaking)."""
+    tp, cw = np.cumsum(w * ys), np.cumsum(w)
+    cut = frac * cw[-1]
+    if cut <= 0:
+        return float("nan")
+    e = _run_ends(ss)
+    tp_e, cw_e = tp[e], cw[e]
+    j = int(np.searchsorted(cw_e, cut, side="right"))   # first run that ends beyond the cut
+    if j >= len(e):
+        return float(tp_e[-1] / cw_e[-1])
+    in_w, in_tp = (cw_e[j - 1], tp_e[j - 1]) if j > 0 else (0.0, 0.0)
+    run_w = cw_e[j] - in_w
+    partial = (cut - in_w) * (tp_e[j] - in_tp) / run_w
+    return float((in_tp + partial) / cut)
 
 
 def average_precision(y, s) -> float:
-    ys = _sorted(y, s)
-    return _ap_sorted(ys, np.ones_like(ys))
+    _, ss, ys = _rank(y, s)
+    return _ap_sorted(ys, ss, np.ones_like(ys))
 
 
 def precision_at_top(y, s, frac: float = 0.05) -> float:
-    ys = _sorted(y, s)
-    return _top_sorted(ys, np.ones_like(ys), frac)
+    _, ss, ys = _rank(y, s)
+    return _top_sorted(ys, ss, np.ones_like(ys), frac)
+
+
+def _ci(vals, point: float) -> dict:
+    return {"value": point, "lo": float(np.nanpercentile(vals, 2.5)), "hi": float(np.nanpercentile(vals, 97.5))}
+
+
+def bootstrap_paired(groups, y, scores: dict, n: int = 1000, seed: int = 7) -> dict:
+    """95% CIs by resampling whole groups with replacement, the same resamples for every scorer.
+
+    Returns {scorer: {"ap": ci, "top5": ci}} plus "model_minus_rule_ap" (paired) when both exist.
+    """
+    codes = pd.factorize(np.asarray(groups))[0]          # once, before any sorting
+    n_groups = codes.max() + 1
+    ranked = {name: _rank(y, s) for name, s in scores.items()}
+    ap = {k: [] for k in scores}
+    top = {k: [] for k in scores}
+    rng = np.random.default_rng(seed)
+    for _ in range(n):
+        w_rows = np.bincount(rng.integers(0, n_groups, n_groups), minlength=n_groups)[codes].astype(float)
+        for name, (order, ss, ys) in ranked.items():
+            w = w_rows[order]
+            ap[name].append(_ap_sorted(ys, ss, w))
+            top[name].append(_top_sorted(ys, ss, w, 0.05))
+    point = {}
+    for name, (order, ss, ys) in ranked.items():
+        ones = np.ones_like(ys)
+        point[name] = (_ap_sorted(ys, ss, ones), _top_sorted(ys, ss, ones, 0.05))
+    out = {name: {"ap": _ci(ap[name], point[name][0]), "top5": _ci(top[name], point[name][1])} for name in scores}
+    if "model" in scores and "rule" in scores:
+        diff = np.array(ap["model"]) - np.array(ap["rule"])
+        out["model_minus_rule_ap"] = _ci(diff, point["model"][0] - point["rule"][0])
+    return out
 
 
 def bootstrap_ci(groups, y, s, n: int = 1000, seed: int = 7) -> dict:
-    """95% CIs by resampling whole groups (country-months) with replacement."""
-    order = np.argsort(-np.asarray(s, float), kind="stable")
-    ys = np.asarray(y, float)[order]
-    codes = pd.factorize(np.asarray(groups)[order])[0]
-    n_groups = codes.max() + 1
-    rng = np.random.default_rng(seed)
-    aps, tops = [], []
-    for _ in range(n):
-        w = np.bincount(rng.integers(0, n_groups, n_groups), minlength=n_groups)[codes].astype(float)
-        aps.append(_ap_sorted(ys, w))
-        tops.append(_top_sorted(ys, w, 0.05))
-    ones = np.ones_like(ys)
-    return {
-        "ap": {"value": _ap_sorted(ys, ones), "lo": float(np.nanpercentile(aps, 2.5)), "hi": float(np.nanpercentile(aps, 97.5))},
-        "top5": {"value": _top_sorted(ys, ones, 0.05), "lo": float(np.nanpercentile(tops, 2.5)), "hi": float(np.nanpercentile(tops, 97.5))},
-    }
+    return bootstrap_paired(groups, y, {"s": s}, n=n, seed=seed)["s"]
 
 
 def _importance(clf: XGBClassifier, top: int = 15) -> list[dict]:
@@ -130,9 +170,9 @@ def train_and_evaluate(df: pd.DataFrame, progress: Progress, grid: list[dict] = 
     X = {k: v[FEATURES] for k, v in parts.items()}
     y = {k: v["label"].to_numpy(int) for k, v in parts.items()}
     progress.set(status="fitting baselines", data={
-        **{f"{k} rows": len(v) for k, v in parts.items()},
-        **{f"{k} new spikes": int(y[k].sum()) for k in parts},
-        **{f"{k} base rate": float(y[k].mean()) for k in parts},
+        **{f"{k} rows": len(parts[k]) for k in ("train", "valid")},
+        **{f"{k} new spikes": int(y[k].sum()) for k in ("train", "valid")},
+        **{f"{k} base rate": float(y[k].mean()) for k in ("train", "valid")},
     })
     logistic = _logistic().fit(X["train"], y["train"])
     progress.state["baselines"] = {
@@ -167,14 +207,15 @@ def train_and_evaluate(df: pd.DataFrame, progress: Progress, grid: list[dict] = 
 
     progress.set(status="scoring the test set (once)")
     test = parts["test"]
-    groups = test["countryiso3"].astype(str) + "|" + test["month"].dt.strftime("%Y-%m")
+    groups = test["countryiso3"].astype(str) + "|" + test["month"].dt.year.astype(str)
     scores = {
         "model": clf.predict_proba(X["test"])[:, 1],
         "rule": rule_score(test),
         "logistic": logistic.predict_proba(X["test"])[:, 1],
         "base rate": np.zeros(len(test)),
     }
-    overall = {name: bootstrap_ci(groups, y["test"], s, n=n_boot) for name, s in scores.items()}
+    overall = bootstrap_paired(groups, y["test"], scores, n=n_boot)
+    cal_test = iso.predict(scores["model"])
     by_year = {}
     for year, idx in test.groupby(test["month"].dt.year).indices.items():
         by_year[int(year)] = {name: {"ap": average_precision(y["test"][idx], s[idx]),
@@ -185,7 +226,10 @@ def train_and_evaluate(df: pd.DataFrame, progress: Progress, grid: list[dict] = 
         "best_round": int(clf.best_iteration),
         "baselines_valid": progress.state["baselines"],
         "data": progress.state["data"],
-        "test": {"overall": overall, "by_year": by_year},
+        "test": {"overall": overall, "by_year": by_year,
+                 "data": {"rows": len(test), "new spikes": int(y["test"].sum()), "base rate": float(y["test"].mean())},
+                 "calibration": _calibration_bins(cal_test, y["test"]),
+                 "brier": float(np.mean((cal_test - y["test"]) ** 2))},
         "_model": clf,
         "_calibrator": iso,
     }
@@ -208,11 +252,16 @@ def shuffled_label_ap(df: pd.DataFrame, seed: int = 7) -> tuple[float, float]:
 def _report_md(report: dict, version: str) -> str:
     lines = [f"# Evaluation — model {version}", "",
              f"Best params: `{report['best_params']}`, best round {report['best_round']}", "",
-             "## Test set (scored once), 95% CIs by country-month block bootstrap", "",
+             "## Test set (scored once), 95% CIs by country x calendar-year block bootstrap", "",
              "| scorer | average precision | top-5% precision |", "|---|---|---|"]
     for name, m in report["test"]["overall"].items():
+        if name == "model_minus_rule_ap":
+            continue
         lines.append(f"| {name} | {m['ap']['value']:.4f} [{m['ap']['lo']:.4f}, {m['ap']['hi']:.4f}] "
                      f"| {m['top5']['value']:.4f} [{m['top5']['lo']:.4f}, {m['top5']['hi']:.4f}] |")
+    d = report["test"]["overall"]["model_minus_rule_ap"]
+    lines += ["", f"Model minus rule average precision (paired): {d['value']:+.4f} [{d['lo']:+.4f}, {d['hi']:+.4f}]",
+              f"Calibrated model Brier score on test: {report['test']['brier']:.4f}"]
     lines += ["", "## By test year (average precision)", "", "| year | model | rule | logistic | base rate |", "|---|---|---|---|---|"]
     for year, m in report["test"]["by_year"].items():
         lines.append(f"| {year} | " + " | ".join(f"{m[k]['ap']:.4f}" for k in ("model", "rule", "logistic", "base rate")) + " |")
