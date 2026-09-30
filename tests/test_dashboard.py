@@ -70,3 +70,10 @@ def test_phone_width_responsive(tmp_path):
     assert "min(340px, 100%)" in html, "Missing responsive grid CSS"
     assert ".tablewrap" in html, "Missing tablewrap CSS"
     assert "overflow-x:auto" in html, "Missing horizontal scroll CSS"
+
+
+def test_live_page_renders_paired_row():
+    from pathlib import Path
+    import spikewarn.dashboard as d
+    html = (Path(d.__file__).parent / "live.html").read_text(encoding="utf-8")
+    assert "s.test.paired" in html

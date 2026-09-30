@@ -112,7 +112,8 @@ def _ci(vals, point: float) -> dict:
 def bootstrap_paired(groups, y, scores: dict, n: int = 1000, seed: int = 7) -> dict:
     """95% CIs by resampling whole groups with replacement, the same resamples for every scorer.
 
-    Returns {scorer: {"ap": ci, "top5": ci}} plus "model_minus_rule_ap" (paired) when both exist.
+    Returns (overall, paired): overall is {scorer: {"ap": ci, "top5": ci}}; paired holds
+    "model_minus_rule_ap" when both scorers exist, else is empty.
     """
     codes = pd.factorize(np.asarray(groups))[0]          # once, before any sorting
     n_groups = codes.max() + 1
@@ -131,14 +132,15 @@ def bootstrap_paired(groups, y, scores: dict, n: int = 1000, seed: int = 7) -> d
         ones = np.ones_like(ys)
         point[name] = (_ap_sorted(ys, ss, ones), _top_sorted(ys, ss, ones, 0.05))
     out = {name: {"ap": _ci(ap[name], point[name][0]), "top5": _ci(top[name], point[name][1])} for name in scores}
+    paired = {}
     if "model" in scores and "rule" in scores:
         diff = np.array(ap["model"]) - np.array(ap["rule"])
-        out["model_minus_rule_ap"] = _ci(diff, point["model"][0] - point["rule"][0])
-    return out
+        paired["model_minus_rule_ap"] = _ci(diff, point["model"][0] - point["rule"][0])
+    return out, paired
 
 
 def bootstrap_ci(groups, y, s, n: int = 1000, seed: int = 7) -> dict:
-    return bootstrap_paired(groups, y, {"s": s}, n=n, seed=seed)["s"]
+    return bootstrap_paired(groups, y, {"s": s}, n=n, seed=seed)[0]["s"]
 
 
 def _importance(clf: XGBClassifier, top: int = 15) -> list[dict]:
@@ -214,7 +216,7 @@ def train_and_evaluate(df: pd.DataFrame, progress: Progress, grid: list[dict] = 
         "logistic": logistic.predict_proba(X["test"])[:, 1],
         "base rate": np.zeros(len(test)),
     }
-    overall = bootstrap_paired(groups, y["test"], scores, n=n_boot)
+    overall, paired = bootstrap_paired(groups, y["test"], scores, n=n_boot)
     cal_test = iso.predict(scores["model"])
     by_year = {}
     for year, idx in test.groupby(test["month"].dt.year).indices.items():
@@ -226,7 +228,7 @@ def train_and_evaluate(df: pd.DataFrame, progress: Progress, grid: list[dict] = 
         "best_round": int(clf.best_iteration),
         "baselines_valid": progress.state["baselines"],
         "data": progress.state["data"],
-        "test": {"overall": overall, "by_year": by_year,
+        "test": {"overall": overall, "paired": paired, "by_year": by_year,
                  "data": {"rows": len(test), "new spikes": int(y["test"].sum()), "base rate": float(y["test"].mean())},
                  "calibration": _calibration_bins(cal_test, y["test"]),
                  "brier": float(np.mean((cal_test - y["test"]) ** 2))},
@@ -255,13 +257,13 @@ def _report_md(report: dict, version: str) -> str:
              "## Test set (scored once), 95% CIs by country x calendar-year block bootstrap", "",
              "| scorer | average precision | top-5% precision |", "|---|---|---|"]
     for name, m in report["test"]["overall"].items():
-        if name == "model_minus_rule_ap":
-            continue
         lines.append(f"| {name} | {m['ap']['value']:.4f} [{m['ap']['lo']:.4f}, {m['ap']['hi']:.4f}] "
                      f"| {m['top5']['value']:.4f} [{m['top5']['lo']:.4f}, {m['top5']['hi']:.4f}] |")
-    d = report["test"]["overall"]["model_minus_rule_ap"]
-    lines += ["", f"Model minus rule average precision (paired): {d['value']:+.4f} [{d['lo']:+.4f}, {d['hi']:+.4f}]",
-              f"Calibrated model Brier score on test: {report['test']['brier']:.4f}"]
+    d = report["test"].get("paired", {}).get("model_minus_rule_ap")
+    if d:
+        lines += ["", f"Model minus rule average precision (paired): {d['value']:+.4f} [{d['lo']:+.4f}, {d['hi']:+.4f}]"]
+    if "brier" in report["test"]:
+        lines += ["", f"Calibrated model Brier score on test: {report['test']['brier']:.4f}"]
     lines += ["", "## By test year (average precision)", "", "| year | model | rule | logistic | base rate |", "|---|---|---|---|---|"]
     for year, m in report["test"]["by_year"].items():
         lines.append(f"| {year} | " + " | ".join(f"{m[k]['ap']:.4f}" for k in ("model", "rule", "logistic", "base rate")) + " |")

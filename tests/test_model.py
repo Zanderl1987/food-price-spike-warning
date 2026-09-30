@@ -55,11 +55,11 @@ def test_train_and_evaluate_beats_base_rate_and_hides_test(rows, tmp_path, monke
     report = model.train_and_evaluate(rows, p, grid=TINY_GRID, n_boot=50, base_params=TINY_PARAMS)
     overall = report["test"]["overall"]
     assert overall["model"]["ap"]["value"] > 2 * overall["base rate"]["ap"]["value"]
-    assert set(overall) - {"model_minus_rule_ap"} == {"model", "rule", "logistic", "base rate"}
+    assert set(overall) == {"model", "rule", "logistic", "base rate"}
     assert all(s["test"] is None for s in snapshots if s["status"] != "done")
     assert snapshots[-1]["status"] == "done" and snapshots[-1]["test"] is not None
-    assert all("test" not in s["data"] for s in snapshots if s["status"] != "done")
-    assert "model_minus_rule_ap" in overall and report["test"]["brier"] >= 0 and report["test"]["calibration"]
+    assert all(not any(str(k).startswith("test") for k in s["data"]) for s in snapshots if s["status"] != "done")
+    assert "model_minus_rule_ap" in report["test"]["paired"] and report["test"]["brier"] >= 0 and report["test"]["calibration"]
     assert len(p.state["trials"]) == 1 and p.state["calibration"]
 
 
@@ -118,8 +118,19 @@ def test_paired_difference_ci(rows):
     y = rows["label"].to_numpy()
     groups = (rows["countryiso3"] + "|" + rows["month"].dt.year.astype(str)).to_numpy()
     a, b = rows["alps_0"].to_numpy(), rows["nbr_alps_mean"].to_numpy()
-    out = model.bootstrap_paired(groups, y, {"model": a, "rule": b}, n=200)
-    d = out["model_minus_rule_ap"]
+    _, paired = model.bootstrap_paired(groups, y, {"model": a, "rule": b}, n=200)
+    d = paired["model_minus_rule_ap"]
     assert d["lo"] <= d["value"] <= d["hi"] and d["lo"] < d["hi"]
-    same = model.bootstrap_paired(groups, y, {"model": a, "rule": a}, n=50)["model_minus_rule_ap"]
+    same = model.bootstrap_paired(groups, y, {"model": a, "rule": a}, n=50)[1]["model_minus_rule_ap"]
     assert same == {"value": 0.0, "lo": 0.0, "hi": 0.0}
+
+
+def test_save_model_with_minimal_report(rows, tmp_path):
+    from sklearn.isotonic import IsotonicRegression
+    from xgboost import XGBClassifier
+    clf = XGBClassifier(n_estimators=3).fit(rows[model.FEATURES], rows["label"])
+    iso = IsotonicRegression(out_of_bounds="clip").fit([0.1, 0.5, 0.9], [0, 0, 1])
+    report = {"best_params": {}, "best_round": 9, "test": {"overall": {}, "by_year": {}},
+              "_model": clf, "_calibrator": iso}
+    model.save_model(tmp_path / "m", report, version="v")
+    assert (tmp_path / "m" / "eval_report.md").read_text(encoding="utf-8").startswith("# Evaluation")

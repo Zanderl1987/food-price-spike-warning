@@ -105,7 +105,9 @@ function render(s) {
   if (s.status === "done" && s.test) {
     card.classList.remove("hidden");
     document.getElementById("test").innerHTML = "<tr><th>scorer</th><th>average precision [95% CI]</th><th>top-5% precision [95% CI]</th></tr>" +
-      Object.entries(s.test.overall).map(([name, m]) => `<tr><td>${esc(name)}</td><td>${ci(m.ap)}</td><td>${ci(m.top5)}</td></tr>`).join("");
+      Object.entries(s.test.overall).map(([name, m]) => `<tr><td>${esc(name)}</td><td>${ci(m.ap)}</td><td>${ci(m.top5)}</td></tr>`).join("") +
+      (s.test.paired && s.test.paired.model_minus_rule_ap
+        ? `<tr><td>model − rule (AP)</td><td>${ci(s.test.paired.model_minus_rule_ap)}</td><td>–</td></tr>` : "");
   } else {
     card.classList.add("hidden");
   }
