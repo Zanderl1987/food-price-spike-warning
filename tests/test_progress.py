@@ -1,6 +1,8 @@
 import json
+import threading
 
 import numpy as np
+import pytest
 from xgboost import XGBClassifier
 
 from spikewarn.progress import LiveCallback, Progress
@@ -46,12 +48,68 @@ def test_live_callback_records_every_round(tmp_path):
     assert p.state["current"]["best_ap"] == max(r["valid_ap"] for r in curve)
 
 
-def test_save_survives_reader_holding_file(tmp_path):
+def test_save_throttled_with_reader_holding_file_forever(tmp_path):
+    """Test A: Throttled save with reader that never releases."""
     p = Progress(tmp_path / "r", {})
     path = tmp_path / "r" / "progress.json"
-    with open(path, "rb") as f:
+    tmp = path.with_suffix(".tmp")
+
+    # Bypass throttle check so we actually reach os.replace
+    p._last = 0.0
+    p.state["status"] = "changed"
+
+    with open(path, "rb"):
+        # Reader holds file open; throttled save should not raise
         p.save(throttle=True)
-    # Should not raise; throttled save skips silently on PermissionError
+
+    # .tmp file should exist (os.replace was attempted but failed)
+    assert tmp.exists(), "Retry logic reached os.replace"
+
+    # File should still be valid JSON after reader releases
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    # Status should NOT be changed (save failed, retried, then skipped silently)
+    assert on_disk["status"] != "changed"
+
+
+def test_save_unthrottled_with_reader_releasing_mid_retry(tmp_path):
+    """Test B: Unthrottled save with reader that releases mid-retry."""
+    p = Progress(tmp_path / "r", {})
+    path = tmp_path / "r" / "progress.json"
+
+    # Bypass throttle check
+    p._last = 0.0
+    p.state["status"] = "after"
+
+    # Open file and schedule close after 0.2 s (2 retries at 50ms each)
+    f = open(path, "rb")
+    timer = threading.Timer(0.2, f.close)
+    timer.start()
+
+    try:
+        # Unthrottled save should succeed when reader eventually releases
+        p.set(status="after")
+
+        # Verify on-disk state is updated
+        on_disk = json.loads(path.read_text(encoding="utf-8"))
+        assert on_disk["status"] == "after"
+    finally:
+        timer.cancel()
+        if not f.closed:
+            f.close()
+
+
+def test_save_unthrottled_with_reader_holding_file_forever(tmp_path):
+    """Test C: Unthrottled save with reader that never releases raises after retries."""
+    p = Progress(tmp_path / "r", {})
+    path = tmp_path / "r" / "progress.json"
+
+    # Bypass throttle check
+    p._last = 0.0
+
+    with open(path, "rb"):
+        # Unthrottled save should raise PermissionError after exhausting retries
+        with pytest.raises(PermissionError):
+            p.save(throttle=False)
 
 
 def test_live_callback_writes_final_curve_on_disk(tmp_path):
@@ -89,8 +147,5 @@ def test_json_serializes_numpy_types(tmp_path):
 def test_json_serialization_rejects_arbitrary_objects(tmp_path):
     p = Progress(tmp_path / "r", {})
     p.state["bad"] = object()
-    try:
+    with pytest.raises(TypeError):
         p.save()
-        assert False, "Should raise TypeError"
-    except TypeError:
-        pass  # expected

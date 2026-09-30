@@ -85,11 +85,12 @@ class Progress:
                 os.replace(tmp, self.path)
                 return
             except PermissionError:
-                if not throttle:
-                    raise
-                # Throttled save: skip silently; next save will overwrite
                 if attempt == 19:
-                    break
+                    # All 20 retries exhausted
+                    if throttle:
+                        return  # Throttled save: skip silently; next save will overwrite
+                    else:
+                        raise  # Unthrottled save: re-raise
                 time.sleep(0.05)
 
 
