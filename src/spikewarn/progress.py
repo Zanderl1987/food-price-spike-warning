@@ -13,11 +13,38 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from xgboost.callback import TrainingCallback
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _clean(obj: Any) -> Any:
+    """Recursively clean state for JSON serialization.
+
+    - Converts numpy scalars with .item()
+    - Converts numpy arrays with .tolist()
+    - Turns NaN/±inf floats to None
+    - Leaves str, int, bool, None unchanged
+    - Raises TypeError for unrecognized types
+    """
+    if obj is None or isinstance(obj, (str, int, bool)):
+        return obj
+    if isinstance(obj, float):
+        if np.isnan(obj) or np.isinf(obj):
+            return None
+        return obj
+    if isinstance(obj, np.generic):
+        return _clean(obj.item())
+    if isinstance(obj, np.ndarray):
+        return _clean(obj.tolist())
+    if isinstance(obj, dict):
+        return {k: _clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_clean(item) for item in obj]
+    raise TypeError(f"Cannot serialize {type(obj).__name__}")
 
 
 class Progress:
@@ -50,8 +77,20 @@ class Progress:
         self._last = time.monotonic()
         self.state["updated"] = _now()
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.state, default=str), encoding="utf-8")
-        os.replace(tmp, self.path)
+        tmp.write_text(json.dumps(_clean(self.state), allow_nan=False), encoding="utf-8")
+
+        # Retry os.replace up to 20 times on PermissionError (Windows reader holding file)
+        for attempt in range(20):
+            try:
+                os.replace(tmp, self.path)
+                return
+            except PermissionError:
+                if not throttle:
+                    raise
+                # Throttled save: skip silently; next save will overwrite
+                if attempt == 19:
+                    break
+                time.sleep(0.05)
 
 
 class LiveCallback(TrainingCallback):
@@ -75,3 +114,8 @@ class LiveCallback(TrainingCallback):
             cur["best_ap"], cur["best_round"] = point["valid_ap"], epoch
         self.progress.save(throttle=True)
         return False
+
+    def after_training(self, model):
+        """Ensure final curve state is written to disk."""
+        self.progress.save()
+        return model
