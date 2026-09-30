@@ -43,3 +43,22 @@ def test_no_observed_future_is_unlabelled():
     df = frame(["normal", None, None, None, "normal"])
     s = lab(df)
     assert np.isnan(s[pd.Timestamp("2020-01-01")])
+
+
+def test_per_series_cutoff_keeps_lagging_country_window_open():
+    lead = frame(["normal"] * 6, sid="a")                          # country A: data through 2020-06
+    lag = frame(["normal"] * 4, sid="b")                           # country B: data through 2020-04
+    df = pd.concat([lead, lag], ignore_index=True)
+    cutoff = pd.Series({"a": pd.Timestamp("2020-06-01"), "b": pd.Timestamp("2020-04-01")})
+    out = labels.new_spike_labels(df, cutoff).set_index(["series_id", "month"])["label"]
+    t = pd.Timestamp("2020-02-01")                                 # t+3 = 2020-05
+    assert np.isnan(out[("b", t)])                                 # beyond B's last month
+    assert out[("a", t)] == 0.0
+    glob = labels.new_spike_labels(df, pd.Timestamp("2020-06-01")).set_index(["series_id", "month"])["label"]
+    assert glob[("b", t)] == 0.0                                   # the global rule would close it
+
+
+def test_series_missing_from_cutoff_stays_unlabelled():
+    df = frame(["normal"] * 6, sid="z")
+    out = labels.new_spike_labels(df, pd.Series({"other": pd.Timestamp("2020-06-01")}))
+    assert out["label"].isna().all()

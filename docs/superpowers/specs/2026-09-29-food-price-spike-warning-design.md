@@ -22,6 +22,8 @@ into a **new** abnormal spike within the next 3 months.
   label = 1 if ALPS reaches *alert* or *crisis* in any of t+1, t+2, t+3; else 0.
   Series already in alert/crisis at t are not scored — predicting persistence
   there is trivial and would inflate results.
+  A window counts as closed only when the series' country has data through t+3;
+  until then the label is unknown.
 
 ## 2. Data
 
