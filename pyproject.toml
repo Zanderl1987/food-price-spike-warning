@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spikewarn"
+version = "0.1.0"
+description = "Early warning for new food price spikes in WFP-monitored markets"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = [
+  "pandas>=2.1",
+  "numpy>=1.24",
+  "requests>=2.31",
+  "pyarrow>=14",
+  "xgboost>=2.0",
+  "scikit-learn>=1.3",
+  "huggingface_hub>=0.24",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+spikewarn = ["dashboard/*.html", "site_template.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
