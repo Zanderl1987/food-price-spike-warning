@@ -50,3 +50,19 @@ def test_weekly_publishes_nothing_when_stale(tmp_path, monkeypatch):
     with pytest.raises(cli.StaleDataError):
         cli.weekly(tmp_path / "hdx", models, tmp_path / "site", "user/repo", "tok", dt.date(2026, 9, 30))
     assert not pushed and not (tmp_path / "site").exists()
+
+
+def test_weekly_does_not_push_when_site_build_fails(tmp_path, monkeypatch):
+    models = tiny_model(tmp_path / "models")
+    pushed = []
+
+    def boom(*a, **k):
+        raise RuntimeError("site build failed")
+
+    monkeypatch.setattr(cli, "load_panel", lambda cache, refresh_years=None: panel())
+    monkeypatch.setattr(cli, "pull_log", lambda repo, token: pd.DataFrame(columns=score.LOG_COLUMNS))
+    monkeypatch.setattr(cli, "push_log", lambda *a, **k: pushed.append(1))
+    monkeypatch.setattr(cli, "build_site", boom)
+    with pytest.raises(RuntimeError, match="site build failed"):
+        cli.weekly(tmp_path / "hdx", models, tmp_path / "site", "user/repo", "tok", dt.date(2026, 9, 30))
+    assert not pushed

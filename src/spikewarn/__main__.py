@@ -41,9 +41,9 @@ def weekly(cache: Path, models: Path, site_dir: Path, hf_repo: str, token: str |
     now = dt.datetime.now(dt.UTC).isoformat(timespec="minutes")
     scores = score_latest(feats, models, latest, now)
     log = resolve_outcomes(upsert_log(pull_log(hf_repo, token), scores), labs)
-    push_log(log, hf_repo, token, cache.parent / "log")
     report = json.loads((Path(models) / "eval_report.json").read_text(encoding="utf-8"))
     build_site(site_dir, scores, live_scorecard(log), report, latest, now, measure_lag_months(latest, today))
+    push_log(log, hf_repo, token, cache.parent / "log")   # the one irreversible write goes last
     print(f"scored {len(scores):,} series; log has {len(log):,} rows; data through {latest:%Y-%m}", flush=True)
 
 

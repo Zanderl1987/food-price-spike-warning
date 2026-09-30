@@ -21,7 +21,8 @@ jobs:
           key: hdx-${{ github.run_id }}
           restore-keys: hdx-
       - run: python -u -m spikewarn.model --cache data/hdx --runs runs --models models
-      - uses: actions/upload-artifact@v4
+      - if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: training-run
           path: runs/
